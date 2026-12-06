@@ -1,0 +1,99 @@
+# Local development stack. `docker compose up --build`, then open http://localhost:5173
+# n8n (workflow automation) runs at http://localhost:5678; import automation/n8n-workflows/*.json.
+x-backend-env: &backend-env
+  DJANGO_SETTINGS_MODULE: config.settings.dev
+  DATABASE_URL: postgres://smartbiz:smartbiz@postgres:5432/smartbiz
+  REDIS_URL: redis://redis:6379/0
+  DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,backend
+  EMAIL_BACKEND: django.core.mail.backends.smtp.EmailBackend
+  EMAIL_HOST: mailpit
+  EMAIL_PORT: "1025"
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: smartbiz
+      POSTGRES_PASSWORD: smartbiz
+      POSTGRES_DB: smartbiz
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U smartbiz"]
+      interval: 5s
+      retries: 10
+
+  redis:
+    image: redis:7
+    ports: ["6379:6379"]
+
+  mailpit:
+    image: axllent/mailpit:v1.33.0
+    ports: ["8025:8025", "1025:1025"]
+
+  backend:
+    build: { context: ., dockerfile: docker/backend.Dockerfile }
+    command: sh -c "python manage.py migrate && python manage.py runserver 0.0.0.0:8000"
+    environment: *backend-env
+    ports: ["8000:8000"]
+    volumes: ["./backend:/app"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_started }
+
+  worker:
+    build: { context: ., dockerfile: docker/backend.Dockerfile }
+    command: celery -A config worker -l info
+    environment: *backend-env
+    volumes: ["./backend:/app"]
+    depends_on: [backend]
+
+  beat:
+    build: { context: ., dockerfile: docker/backend.Dockerfile }
+    command: celery -A config beat -l info
+    environment: *backend-env
+    volumes: ["./backend:/app"]
+    depends_on: [backend]
+
+  frontend:
+    build: { context: ., dockerfile: docker/frontend.Dockerfile }
+    environment:
+      VITE_API_PROXY_TARGET: http://backend:8000
+    ports: ["5173:5173"]
+    volumes: ["./frontend/src:/app/src"]
+    depends_on: [backend]
+
+  n8n:
+    image: n8nio/n8n:2.48.4
+    ports: ["5678:5678"]
+    environment:
+      GENERIC_TIMEZONE: UTC
+      N8N_LISTEN_ADDRESS: 0.0.0.0  # n8n 2.x listens on "::" by default, which fails without IPv6
+      N8N_SECURE_COOKIE: "false"
+      # The workflows' Code nodes need crypto (HMAC) and read settings from env.
+      NODE_FUNCTION_ALLOW_BUILTIN: crypto
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      # SmartBiz connection. Fill the secrets in a local .env file (never commit them).
+      SMARTBIZ_API_URL: http://backend:8000/api/v1
+      SMARTBIZ_APP_URL: http://localhost:5173
+      SMARTBIZ_API_KEY: ${SMARTBIZ_API_KEY:-}
+      SMARTBIZ_SIGNING_SECRET: ${SMARTBIZ_SIGNING_SECRET:-}
+      # Each SmartBiz webhook subscription has its own secret, one variable per workflow.
+      SMARTBIZ_WEBHOOK_SECRET_LOW_STOCK: ${SMARTBIZ_WEBHOOK_SECRET_LOW_STOCK:-}
+      SMARTBIZ_WEBHOOK_SECRET_ORDER_CONFIRMED: ${SMARTBIZ_WEBHOOK_SECRET_ORDER_CONFIRMED:-}
+      SMARTBIZ_WEBHOOK_SECRET_INVOICE_OVERDUE: ${SMARTBIZ_WEBHOOK_SECRET_INVOICE_OVERDUE:-}
+      SMARTBIZ_WEBHOOK_SECRET_EMPLOYEE_ONBOARDED: ${SMARTBIZ_WEBHOOK_SECRET_EMPLOYEE_ONBOARDED:-}
+      SMARTBIZ_WEBHOOK_SECRET_DAILY_SUMMARY: ${SMARTBIZ_WEBHOOK_SECRET_DAILY_SUMMARY:-}
+      SMARTBIZ_WEBHOOK_SECRET_PURCHASE_REQUESTS: ${SMARTBIZ_WEBHOOK_SECRET_PURCHASE_REQUESTS:-}
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      SMARTBIZ_MAIL_FROM: ${SMARTBIZ_MAIL_FROM:-erp@example.com}
+      SMARTBIZ_INVENTORY_EMAIL: ${SMARTBIZ_INVENTORY_EMAIL:-inventory@example.com}
+      SMARTBIZ_REPORT_EMAILS: ${SMARTBIZ_REPORT_EMAILS:-owner@example.com}
+    volumes:
+      - n8ndata:/home/node/.n8n
+      - ./automation/n8n-workflows:/workflows:ro
+    depends_on: [backend]
+
+volumes:
+  pgdata:
+  n8ndata:

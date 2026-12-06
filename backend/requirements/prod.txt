@@ -1,0 +1,5 @@
+# Production runtime (Phase 8): the app server, static files and error tracking.
+-r base.txt
+gunicorn==27.0.1              # WSGI server (docker/gunicorn.conf.py)
+whitenoise==6.12.0            # serves the Django admin's static files
+sentry-sdk==2.75.0            # error tracking, only active when SENTRY_DSN is set

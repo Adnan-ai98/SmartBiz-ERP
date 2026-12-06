@@ -1,0 +1,197 @@
+{
+  "id": "smartbizWf000006",
+  "name": "SmartBiz: purchase request notifications",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "smartbiz-purchase-requests",
+        "responseMode": "onReceived",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "a8992ad6-9058-57f8-9033-2c53313626ea",
+      "name": "SmartBiz event",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "7b8d0c73-04a3-5ffd-804a-e16deb9b5be6"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Verify the SmartBiz signature, reject replays and drop duplicate deliveries.\n// Needs NODE_FUNCTION_ALLOW_BUILTIN=crypto and the webhook's \"Raw Body\" option.\nconst crypto = require('crypto');\nconst EXPECTED = [\"procurement.purchase_request_submitted\", \"procurement.purchase_request_decided\"];\n// Each SmartBiz webhook subscription has its own secret: SMARTBIZ_WEBHOOK_SECRET_PURCHASE_REQUESTS.\n// SMARTBIZ_WEBHOOK_SECRET is used when the per-workflow variable is not set.\nconst secret = $env.SMARTBIZ_WEBHOOK_SECRET_PURCHASE_REQUESTS || $env.SMARTBIZ_WEBHOOK_SECRET;\nif (!secret) throw new Error('Set SMARTBIZ_WEBHOOK_SECRET_PURCHASE_REQUESTS in the n8n environment.');\n\nconst item = $input.first();\nconst headers = item.json.headers || {};\nconst ts = headers['x-smartbiz-timestamp'];\nconst sigHeader = headers['x-smartbiz-signature'] || '';\nconst raw = item.binary && item.binary.data\n  ? Buffer.from(item.binary.data.data, 'base64').toString('utf8')\n  : JSON.stringify(item.json.body);\n\nif (!ts || Math.abs(Date.now() / 1000 - Number(ts)) > 300) throw new Error('Stale or missing timestamp');\nconst expected = 'v1=' + crypto.createHmac('sha256', secret).update(`${ts}.${raw}`).digest('hex');\nconst ok = sigHeader.split(',').some((s) => {\n  const a = Buffer.from(s.trim());\n  const b = Buffer.from(expected);\n  return a.length === b.length && crypto.timingSafeEqual(a, b);\n});\nif (!ok) throw new Error('Bad SmartBiz signature');\n\nconst event = JSON.parse(raw);\nif (!EXPECTED.includes(event.event_type)) return [];\n\n// Dedupe on event_id (kept in workflow static data; production executions only).\nconst store = $getWorkflowStaticData('global');\nstore.seen = store.seen || [];\nif (store.seen.includes(event.event_id)) return [];\nstore.seen.push(event.event_id);\nstore.seen = store.seen.slice(-1000);\n\nreturn [{ json: event }];\n"
+      },
+      "id": "056e74bb-94b3-5e73-8857-7c2a22f483eb",
+      "name": "Verify SmartBiz signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const e = $input.first().json;\nconst d = e.data;\nconst link = `${$env.SMARTBIZ_APP_URL}/procurement/requests`;\nif (e.event_type === 'procurement.purchase_request_submitted') {\n  const to = (d.approvers || []).map((a) => a.email).filter(Boolean).join(',');\n  if (!to) return [];\n  const money = (v) => new Intl.NumberFormat(d.locale, { style: 'currency', currency: d.currency }).format(Number(v));\n  const rows = d.lines.map((l) => `<li>${Number(l.quantity)} x ${l.description}</li>`).join('');\n  return [{ json: { to, subject: `Purchase request ${d.number} needs approval`,\n    html: `<p>${d.requested_by} asked for:</p><ul>${rows}</ul><p>Estimated total: ${money(d.estimated_total)}</p>\n<p>${d.justification || ''}</p><p>Approve or reject it in SmartBiz (approval is recorded there): <a href=\"${link}\">${link}</a></p>` } }];\n}\nif (!d.requested_by || !d.requested_by.email) return [];\nreturn [{ json: { to: d.requested_by.email, subject: `Purchase request ${d.number} was ${d.decision}`,\n  html: `<p>Hi ${d.requested_by.name},</p><p>${d.decided_by} ${d.decision} purchase request <b>${d.number}</b>.</p>\n${d.comment ? `<p>Comment: ${d.comment}</p>` : ''}<p><a href=\"${link}\">Open in SmartBiz</a></p>` } }];\n"
+      },
+      "id": "be37dba6-0f3a-5389-be47-64a01f58d9b4",
+      "name": "Build notification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.SMARTBIZ_MAIL_FROM }}",
+        "toEmail": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailFormat": "html",
+        "html": "={{ $json.html }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "1f89b97b-b6a1-534c-833d-00537d94c7cf",
+      "name": "Send notification",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        660,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build a signed POST back to SmartBiz (API key + HMAC + Idempotency-Key).\n// Needs NODE_FUNCTION_ALLOW_BUILTIN=crypto.\nconst crypto = require('crypto');\nconst event = $('Verify SmartBiz signature').first().json;\nconst body = JSON.stringify({ event_id: event.event_id, workflow: 'purchase_request_notification', status: 'success', details: { number: event.data.number, event_type: event.event_type } });\nconst ts = Math.floor(Date.now() / 1000).toString();\nconst sig = 'v1=' + crypto.createHmac('sha256', $env.SMARTBIZ_SIGNING_SECRET).update(`${ts}.${body}`).digest('hex');\nreturn [{ json: { body, ts, sig, idempotencyKey: `callback-${event.event_id}` } }];\n"
+      },
+      "id": "e7f1785e-cd0f-5a1e-becb-e6b26252550f",
+      "name": "Sign callback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SMARTBIZ_API_URL }}/integrations/n8n/callbacks/",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Api-Key {{ $env.SMARTBIZ_API_KEY }}"
+            },
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ $json.idempotencyKey }}"
+            },
+            {
+              "name": "X-SmartBiz-Timestamp",
+              "value": "={{ $json.ts }}"
+            },
+            {
+              "name": "X-SmartBiz-Signature",
+              "value": "={{ $json.sig }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.body }}",
+        "options": {}
+      },
+      "id": "4a380016-1b2d-5a04-9ec3-c9481bb0e25b",
+      "name": "Report back to SmartBiz",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "SmartBiz event": {
+      "main": [
+        [
+          {
+            "node": "Verify SmartBiz signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify SmartBiz signature": {
+      "main": [
+        [
+          {
+            "node": "Build notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build notification": {
+      "main": [
+        [
+          {
+            "node": "Send notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send notification": {
+      "main": [
+        [
+          {
+            "node": "Sign callback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign callback": {
+      "main": [
+        [
+          {
+            "node": "Report back to SmartBiz",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "pinData": {},
+  "tags": [
+    {
+      "id": "smartbizTag00001",
+      "name": "SmartBiz"
+    }
+  ],
+  "versionId": "957523fc-9111-5fc4-9e58-f728fa42efc4",
+  "notes": "procurement.purchase_request_submitted -> email the approvers listed in the event; procurement.purchase_request_decided -> email the requester. Approval itself always happens in SmartBiz."
+}

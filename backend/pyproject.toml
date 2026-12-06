@@ -1,0 +1,68 @@
+[project]
+name = "smartbiz-erp-backend"
+version = "0.1.0"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "config.settings.test"
+python_files = ["test_*.py"]
+addopts = "-q --strict-markers --reuse-db"
+testpaths = ["apps", "tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["**/migrations/*"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "DJ", "S", "SIM", "RUF"]
+# E501: the formatter owns line length (long strings are left as-is).
+ignore = ["RUF012", "S101", "E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["S105", "S106"]
+"tests/**" = ["S105", "S106"]
+"conftest.py" = ["S105"]
+"config/settings/*.py" = ["F405", "S105"]
+
+[tool.mypy]
+python_version = "3.13"
+plugins = ["mypy_django_plugin.main", "mypy_drf_plugin.main"]
+ignore_missing_imports = true
+check_untyped_defs = true
+exclude = ["migrations/", "tests/"]
+
+[tool.django-stubs]
+django_settings_module = "config.settings.test"
+
+[tool.coverage.run]
+source = ["apps"]
+omit = ["*/migrations/*", "*/tests/*"]
+
+# Module boundaries (SYSTEM_ARCHITECTURE §3.3), checked with `lint-imports`.
+[tool.importlinter]
+root_packages = ["apps"]
+
+[[tool.importlinter.contracts]]
+name = "Layered platform apps"
+type = "layers"
+layers = [
+    "apps.demo",
+    "apps.reports",
+    "apps.integrations | apps.ai_assistant",
+    "apps.sales | apps.procurement | apps.hr",
+    "apps.projects",
+    "apps.inventory | apps.crm",
+    "apps.finance",
+    "apps.automation | apps.idempotency",
+    "apps.organizations",
+    "apps.audit",
+    "apps.accounts",
+    "apps.core",
+]
+
+[[tool.importlinter.contracts]]
+name = "core depends on nothing else in apps"
+type = "forbidden"
+source_modules = ["apps.core"]
+forbidden_modules = ["apps.accounts", "apps.organizations", "apps.audit", "apps.automation", "apps.finance", "apps.inventory", "apps.crm", "apps.idempotency", "apps.sales", "apps.procurement"]

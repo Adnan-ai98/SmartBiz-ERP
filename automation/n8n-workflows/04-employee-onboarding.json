@@ -1,0 +1,232 @@
+{
+  "id": "smartbizWf000004",
+  "name": "SmartBiz: employee onboarding",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "smartbiz-employee-onboarded",
+        "responseMode": "onReceived",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "a8992ad6-9058-57f8-9033-2c53313626ea",
+      "name": "SmartBiz event",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "dbafd3b6-30bf-57f0-85d1-a47e02c59bf3"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Verify the SmartBiz signature, reject replays and drop duplicate deliveries.\n// Needs NODE_FUNCTION_ALLOW_BUILTIN=crypto and the webhook's \"Raw Body\" option.\nconst crypto = require('crypto');\nconst EXPECTED = [\"hr.employee_onboarded\"];\n// Each SmartBiz webhook subscription has its own secret: SMARTBIZ_WEBHOOK_SECRET_EMPLOYEE_ONBOARDED.\n// SMARTBIZ_WEBHOOK_SECRET is used when the per-workflow variable is not set.\nconst secret = $env.SMARTBIZ_WEBHOOK_SECRET_EMPLOYEE_ONBOARDED || $env.SMARTBIZ_WEBHOOK_SECRET;\nif (!secret) throw new Error('Set SMARTBIZ_WEBHOOK_SECRET_EMPLOYEE_ONBOARDED in the n8n environment.');\n\nconst item = $input.first();\nconst headers = item.json.headers || {};\nconst ts = headers['x-smartbiz-timestamp'];\nconst sigHeader = headers['x-smartbiz-signature'] || '';\nconst raw = item.binary && item.binary.data\n  ? Buffer.from(item.binary.data.data, 'base64').toString('utf8')\n  : JSON.stringify(item.json.body);\n\nif (!ts || Math.abs(Date.now() / 1000 - Number(ts)) > 300) throw new Error('Stale or missing timestamp');\nconst expected = 'v1=' + crypto.createHmac('sha256', secret).update(`${ts}.${raw}`).digest('hex');\nconst ok = sigHeader.split(',').some((s) => {\n  const a = Buffer.from(s.trim());\n  const b = Buffer.from(expected);\n  return a.length === b.length && crypto.timingSafeEqual(a, b);\n});\nif (!ok) throw new Error('Bad SmartBiz signature');\n\nconst event = JSON.parse(raw);\nif (!EXPECTED.includes(event.event_type)) return [];\n\n// Dedupe on event_id (kept in workflow static data; production executions only).\nconst store = $getWorkflowStaticData('global');\nstore.seen = store.seen || [];\nif (store.seen.includes(event.event_id)) return [];\nstore.seen.push(event.event_id);\nstore.seen = store.seen.slice(-1000);\n\nreturn [{ json: event }];\n"
+      },
+      "id": "056e74bb-94b3-5e73-8857-7c2a22f483eb",
+      "name": "Verify SmartBiz signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.SMARTBIZ_API_URL }}/integrations/n8n/employees/{{ $json.data.employee_id }}/onboarding/",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Api-Key {{ $env.SMARTBIZ_API_KEY }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "9b728283-7c86-5f9f-8987-4324e24b4980",
+      "name": "Get onboarding details",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const emp = $input.first().json;\nif (!emp.work_email) return [];\nreturn [{ json: { ...emp, subject: `Welcome to ${emp.organization.name}, ${emp.first_name}!`,\n  cc: emp.manager && emp.manager.email ? emp.manager.email : '',\n  html: `<p>Hi ${emp.first_name},</p><p>Welcome aboard! You start on <b>${emp.date_of_joining}</b>\nas ${emp.designation || 'a new team member'}${emp.department ? ` in ${emp.department}` : ''}.</p>\n${emp.manager ? `<p>Your manager is ${emp.manager.name}.</p>` : ''}\n<p>Your employee code is ${emp.employee_code}. You can see your leave and payslips under \"My HR\" in SmartBiz.</p>` } }];\n"
+      },
+      "id": "39e101ea-a4fb-5118-99c1-4151f9a1ada8",
+      "name": "Build welcome email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.SMARTBIZ_MAIL_FROM }}",
+        "toEmail": "={{ $json.work_email }}",
+        "subject": "={{ $json.subject }}",
+        "emailFormat": "html",
+        "html": "={{ $json.html }}",
+        "options": {
+          "appendAttribution": false,
+          "ccEmail": "={{ $json.cc }}"
+        }
+      },
+      "id": "a860a8c8-cf35-5226-93da-b76acb8e79f5",
+      "name": "Send welcome email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        880,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build a signed POST back to SmartBiz (API key + HMAC + Idempotency-Key).\n// Needs NODE_FUNCTION_ALLOW_BUILTIN=crypto.\nconst crypto = require('crypto');\nconst event = $('Verify SmartBiz signature').first().json;\nconst body = JSON.stringify({ event_id: event.event_id, workflow: 'employee_onboarding', status: 'success', details: { employee_id: event.data.employee_id } });\nconst ts = Math.floor(Date.now() / 1000).toString();\nconst sig = 'v1=' + crypto.createHmac('sha256', $env.SMARTBIZ_SIGNING_SECRET).update(`${ts}.${body}`).digest('hex');\nreturn [{ json: { body, ts, sig, idempotencyKey: `callback-${event.event_id}` } }];\n"
+      },
+      "id": "26a433f7-26ff-547f-abc8-e686667e486f",
+      "name": "Sign callback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SMARTBIZ_API_URL }}/integrations/n8n/callbacks/",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Api-Key {{ $env.SMARTBIZ_API_KEY }}"
+            },
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ $json.idempotencyKey }}"
+            },
+            {
+              "name": "X-SmartBiz-Timestamp",
+              "value": "={{ $json.ts }}"
+            },
+            {
+              "name": "X-SmartBiz-Signature",
+              "value": "={{ $json.sig }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.body }}",
+        "options": {}
+      },
+      "id": "b8a70ab8-0e80-59f2-a4e1-c9b3121b394d",
+      "name": "Report back to SmartBiz",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "SmartBiz event": {
+      "main": [
+        [
+          {
+            "node": "Verify SmartBiz signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify SmartBiz signature": {
+      "main": [
+        [
+          {
+            "node": "Get onboarding details",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get onboarding details": {
+      "main": [
+        [
+          {
+            "node": "Build welcome email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build welcome email": {
+      "main": [
+        [
+          {
+            "node": "Send welcome email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send welcome email": {
+      "main": [
+        [
+          {
+            "node": "Sign callback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign callback": {
+      "main": [
+        [
+          {
+            "node": "Report back to SmartBiz",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "pinData": {},
+  "tags": [
+    {
+      "id": "smartbizTag00001",
+      "name": "SmartBiz"
+    }
+  ],
+  "versionId": "f230d4a5-e3f3-56c1-a7f9-c7997c062a34",
+  "notes": "hr.employee_onboarded -> fetch onboarding details -> welcome email (manager in copy) -> callback."
+}

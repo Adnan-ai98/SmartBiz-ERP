@@ -1,0 +1,13 @@
+-r base.txt
+pytest>=8
+pytest-django>=4.9
+pytest-cov>=5
+factory-boy>=3.3
+coverage>=7
+ruff>=0.8
+mypy>=1.13
+django-stubs>=5.1
+djangorestframework-stubs>=3.15
+import-linter>=2.1
+respx>=0.22                   # mocks httpx in webhook/LLM tests
+pip-audit==2.10.1             # dependency vulnerability scan (scripts/audit.sh)

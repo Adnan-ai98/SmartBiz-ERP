@@ -1,0 +1,268 @@
+{
+  "id": "smartbizWf000001",
+  "name": "SmartBiz: low stock notification",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "smartbiz-low-stock",
+        "responseMode": "onReceived",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "a8992ad6-9058-57f8-9033-2c53313626ea",
+      "name": "SmartBiz event",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "4a1aa3d4-7e31-54fd-bf04-8494a5ab5d0c"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Verify the SmartBiz signature, reject replays and drop duplicate deliveries.\n// Needs NODE_FUNCTION_ALLOW_BUILTIN=crypto and the webhook's \"Raw Body\" option.\nconst crypto = require('crypto');\nconst EXPECTED = [\"inventory.stock_low\"];\n// Each SmartBiz webhook subscription has its own secret: SMARTBIZ_WEBHOOK_SECRET_LOW_STOCK.\n// SMARTBIZ_WEBHOOK_SECRET is used when the per-workflow variable is not set.\nconst secret = $env.SMARTBIZ_WEBHOOK_SECRET_LOW_STOCK || $env.SMARTBIZ_WEBHOOK_SECRET;\nif (!secret) throw new Error('Set SMARTBIZ_WEBHOOK_SECRET_LOW_STOCK in the n8n environment.');\n\nconst item = $input.first();\nconst headers = item.json.headers || {};\nconst ts = headers['x-smartbiz-timestamp'];\nconst sigHeader = headers['x-smartbiz-signature'] || '';\nconst raw = item.binary && item.binary.data\n  ? Buffer.from(item.binary.data.data, 'base64').toString('utf8')\n  : JSON.stringify(item.json.body);\n\nif (!ts || Math.abs(Date.now() / 1000 - Number(ts)) > 300) throw new Error('Stale or missing timestamp');\nconst expected = 'v1=' + crypto.createHmac('sha256', secret).update(`${ts}.${raw}`).digest('hex');\nconst ok = sigHeader.split(',').some((s) => {\n  const a = Buffer.from(s.trim());\n  const b = Buffer.from(expected);\n  return a.length === b.length && crypto.timingSafeEqual(a, b);\n});\nif (!ok) throw new Error('Bad SmartBiz signature');\n\nconst event = JSON.parse(raw);\nif (!EXPECTED.includes(event.event_type)) return [];\n\n// Dedupe on event_id (kept in workflow static data; production executions only).\nconst store = $getWorkflowStaticData('global');\nstore.seen = store.seen || [];\nif (store.seen.includes(event.event_id)) return [];\nstore.seen.push(event.event_id);\nstore.seen = store.seen.slice(-1000);\n\nreturn [{ json: event }];\n"
+      },
+      "id": "056e74bb-94b3-5e73-8857-7c2a22f483eb",
+      "name": "Verify SmartBiz signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const e = $input.first().json;\nconst d = e.data;\nconst suggested = Number(d.reorder_quantity) > 0 ? d.reorder_quantity : d.reorder_level;\nreturn [{ json: { ...e, subject: `Low stock: ${d.sku} ${d.name}`,\n  html: `<p><b>${d.name}</b> (${d.sku}) is down to <b>${Number(d.quantity_on_hand)}</b> in ${d.warehouse}.</p>\n<p>Reorder level: ${Number(d.reorder_level)}. Suggested order: ${Number(suggested)}.</p>\n<p><a href=\"${$env.SMARTBIZ_APP_URL}/inventory/products/${d.product_id}\">Open in SmartBiz</a></p>` } }];\n"
+      },
+      "id": "19633d56-149c-50d7-b5de-0b21dd683326",
+      "name": "Format message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.SMARTBIZ_MAIL_FROM }}",
+        "toEmail": "={{ $env.SMARTBIZ_INVENTORY_EMAIL }}",
+        "subject": "={{ $json.subject }}",
+        "emailFormat": "html",
+        "html": "={{ $json.html }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "0f4a6399-6ccd-5472-9b77-7bfabdc70737",
+      "name": "Email inventory manager",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        660,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build a signed POST back to SmartBiz (API key + HMAC + Idempotency-Key).\n// Needs NODE_FUNCTION_ALLOW_BUILTIN=crypto.\nconst crypto = require('crypto');\nconst event = $('Verify SmartBiz signature').first().json;\nconst body = JSON.stringify({ event_id: event.event_id, workflow: 'low_stock_notification', status: 'success', details: {} });\nconst ts = Math.floor(Date.now() / 1000).toString();\nconst sig = 'v1=' + crypto.createHmac('sha256', $env.SMARTBIZ_SIGNING_SECRET).update(`${ts}.${body}`).digest('hex');\nreturn [{ json: { body, ts, sig, idempotencyKey: `callback-${event.event_id}` } }];\n"
+      },
+      "id": "e7f1785e-cd0f-5a1e-becb-e6b26252550f",
+      "name": "Sign callback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SMARTBIZ_API_URL }}/integrations/n8n/callbacks/",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Api-Key {{ $env.SMARTBIZ_API_KEY }}"
+            },
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ $json.idempotencyKey }}"
+            },
+            {
+              "name": "X-SmartBiz-Timestamp",
+              "value": "={{ $json.ts }}"
+            },
+            {
+              "name": "X-SmartBiz-Signature",
+              "value": "={{ $json.sig }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.body }}",
+        "options": {}
+      },
+      "id": "4a380016-1b2d-5a04-9ec3-c9481bb0e25b",
+      "name": "Report back to SmartBiz",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst event = $('Verify SmartBiz signature').first().json;\nconst d = event.data;\nconst qty = Number(d.reorder_quantity) > 0 ? d.reorder_quantity : d.reorder_level;\nconst body = JSON.stringify({ justification: `Automatic reorder: ${d.sku} is at ${Number(d.quantity_on_hand)}`,\n  submit: true, lines: [{ product_id: d.product_id, quantity: String(qty) }] });\nconst ts = Math.floor(Date.now() / 1000).toString();\nconst sig = 'v1=' + crypto.createHmac('sha256', $env.SMARTBIZ_SIGNING_SECRET).update(`${ts}.${body}`).digest('hex');\nreturn [{ json: { body, ts, sig, idempotencyKey: `reorder-${event.event_id}` } }];\n"
+      },
+      "id": "c1ada96a-0cb1-55f1-92cc-996876285a06",
+      "name": "Prepare purchase request (optional)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        500
+      ],
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SMARTBIZ_API_URL }}/integrations/n8n/actions/create-purchase-request/",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Api-Key {{ $env.SMARTBIZ_API_KEY }}"
+            },
+            {
+              "name": "Idempotency-Key",
+              "value": "={{ $json.idempotencyKey }}"
+            },
+            {
+              "name": "X-SmartBiz-Timestamp",
+              "value": "={{ $json.ts }}"
+            },
+            {
+              "name": "X-SmartBiz-Signature",
+              "value": "={{ $json.sig }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.body }}",
+        "options": {}
+      },
+      "id": "8d847844-35eb-598c-8b63-e45b0b5295a5",
+      "name": "Create purchase request",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        500
+      ],
+      "disabled": true
+    }
+  ],
+  "connections": {
+    "SmartBiz event": {
+      "main": [
+        [
+          {
+            "node": "Verify SmartBiz signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify SmartBiz signature": {
+      "main": [
+        [
+          {
+            "node": "Format message",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Prepare purchase request (optional)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format message": {
+      "main": [
+        [
+          {
+            "node": "Email inventory manager",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email inventory manager": {
+      "main": [
+        [
+          {
+            "node": "Sign callback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign callback": {
+      "main": [
+        [
+          {
+            "node": "Report back to SmartBiz",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare purchase request (optional)": {
+      "main": [
+        [
+          {
+            "node": "Create purchase request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "pinData": {},
+  "tags": [
+    {
+      "id": "smartbizTag00001",
+      "name": "SmartBiz"
+    }
+  ],
+  "versionId": "fd24c510-58df-534e-a8c6-db16fdfb4ff6",
+  "notes": "inventory.stock_low -> email the inventory manager -> callback. The disabled branch proposes a purchase request (people still approve it in SmartBiz)."
+}

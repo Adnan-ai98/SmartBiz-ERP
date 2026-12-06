@@ -1,0 +1,16 @@
+# Runtime dependencies. Each one is justified in docs/CODING_STANDARDS.md §9.
+Django>=5.2,<5.3              # LTS web framework
+djangorestframework>=3.16,<4  # REST API layer
+djangorestframework-simplejwt>=5.5,<6  # JWT auth (wired in Phase 2)
+django-environ>=0.12,<1       # 12-factor settings from env vars
+django-cors-headers>=4.6,<5   # lets the Vite dev server call the API
+drf-spectacular>=0.28,<1      # OpenAPI schema + Swagger UI
+argon2-cffi>=23.1             # Argon2 password hashing
+psycopg[binary]>=3.2,<4       # PostgreSQL driver
+celery>=5.4,<6                # background jobs
+redis>=5,<7                   # Celery broker / cache client
+packaging>=24                 # imported by kombu's Redis transport but not declared by it
+tzdata>=2024.1                # IANA timezone database (portable across OSes)
+cryptography>=44              # Fernet encryption of webhook secrets (Phase 6)
+httpx>=0.28,<1                # outbound webhooks and LLM provider calls (Phase 6)
+google-genai==3.6.1           # official Google GenAI SDK for the Gemini assistant (Phase 7)

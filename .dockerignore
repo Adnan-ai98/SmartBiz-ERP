@@ -1,0 +1,16 @@
+**/.venv
+**/node_modules
+**/__pycache__
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+backend/media
+backend/staticfiles
+frontend/dist
+.env
+.env.*
+**/.env
+*.log
+dump.rdb
+backups
+.git

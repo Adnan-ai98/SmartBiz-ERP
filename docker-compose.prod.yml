@@ -1,0 +1,71 @@
+# Production-like stack on one machine (Phase 8): Gunicorn API, Celery worker and beat,
+# nginx serving the built SPA. Not a hosting setup; it proves the production images work.
+#   cp .env.prod.example .env.prod   # fill in the secrets
+#   docker compose -f docker-compose.prod.yml --env-file .env.prod up --build
+#   open http://localhost:8080
+x-backend: &backend
+  image: smartbiz-backend:local
+  build: { context: ., dockerfile: docker/backend.prod.Dockerfile }
+  env_file: .env.prod
+  environment:
+    DATABASE_URL: postgres://smartbiz:${POSTGRES_PASSWORD}@postgres:5432/smartbiz
+    REDIS_URL: redis://redis:6379/0
+    MEDIA_ROOT: /app/media
+  volumes: [media:/app/media]
+  depends_on:
+    postgres: { condition: service_healthy }
+    redis: { condition: service_started }
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: smartbiz
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: smartbiz
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U smartbiz"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7
+    restart: unless-stopped
+
+  migrate:
+    <<: *backend
+    command: python manage.py migrate --noinput
+    restart: "no"
+
+  backend:
+    <<: *backend
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  worker:
+    <<: *backend
+    healthcheck: { disable: true }  # the image's check probes the web port
+    command: celery -A config worker -l info
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  beat:
+    <<: *backend
+    healthcheck: { disable: true }  # the image's check probes the web port
+    command: celery -A config beat -l info -s /tmp/celerybeat-schedule  # /app is read-only for the app user
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  frontend:
+    image: smartbiz-frontend:local
+    build: { context: ., dockerfile: docker/frontend.prod.Dockerfile }
+    ports: ["8080:8080"]
+    depends_on: [backend]
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  media:
